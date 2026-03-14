@@ -15,29 +15,34 @@ var (
 	crc32q     = crc32.MakeTable(0xD5828281)
 )
 
-// Generate returns a strong ETag for body.
-func Generate(body []byte) []byte {
+func generateEtag(body[]byte, weak bool)[]byte {
 	if uint64(len(body)) > math.MaxUint32 {
 		return nil
 	}
-	bb := bytebufferpool.Get()
-	defer bytebufferpool.Put(bb)
-	b := bb.B[:0]
+
+	var buf [32]byte
+	b := buf[:0]
+
+	if weak {
+		b = append(b, weakPrefix...)
+	}
 	b = append(b, '"')
 	b = appendUint(b, uint32(len(body))) // #nosec G115 -- length checked above
 	b = append(b, '-')
 	b = appendUint(b, crc32.Checksum(body, crc32q))
 	b = append(b, '"')
+
 	return slices.Clone(b)
 }
 
+// Generate returns a strong ETag for body.
+func Generate(body []byte)[]byte {
+	return generateEtag(body, false)
+}
+
 // GenerateWeak returns a weak ETag for body.
-func GenerateWeak(body []byte) []byte {
-	tag := Generate(body)
-	if tag == nil {
-		return nil
-	}
-	return append(weakPrefix, tag...)
+func GenerateWeak(body []byte)[]byte {
+	return generateEtag(body, true)
 }
 
 // New creates a new middleware handler
@@ -79,11 +84,20 @@ func New(config ...Config) fiber.Handler {
 		}
 
 		var etag []byte
+
+		bb := bytebufferpool.Get()
+		defer bytebufferpool.Put(bb)
+
+		bb.B = bb.B[:0]
 		if cfg.Weak {
-			etag = GenerateWeak(body)
-		} else {
-			etag = Generate(body)
+			bb.B = append(bb.B, weakPrefix...)
 		}
+		bb.B = append(bb.B, '"')
+		bb.B = appendUint(bb.B, uint32(bodyLength)) // #nosec G115 -- length checked above
+		bb.B = append(bb.B, '-')
+		bb.B = appendUint(bb.B, crc32.Checksum(body, crc32q))
+		bb.B = append(bb.B, '"')
+		etag = bb.B
 
 		// Get ETag header from request
 		clientEtag := c.Request().Header.Peek(fiber.HeaderIfNoneMatch)
